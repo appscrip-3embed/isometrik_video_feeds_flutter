@@ -566,23 +566,16 @@ class MediaSelectionBloc
     return media;
   }
 
-  /// Newest first. Video duration is applied by the photo library.
-  /// Images ignore [pm.DurationConstraint].
-  pm.FilterOptionGroup _galleryFilter() {
-    final maxDuration =
-        _config?.videoMaxDuration ?? const Duration(seconds: 60);
-    return pm.FilterOptionGroup(
-      videoOption: pm.FilterOption(
-        durationConstraint: pm.DurationConstraint(max: maxDuration),
-      ),
-      orders: [
-        const pm.OrderOption(
-          type: pm.OrderOptionType.updateDate,
-          asc: false,
-        ),
-      ],
-    );
-  }
+  /// Newest first. Do not hide long videos here — [videoMaxDuration] is enforced
+  /// on camera capture and after selection via [GalleryVideoTrimUtil] / upload.
+  pm.FilterOptionGroup _galleryFilter() => pm.FilterOptionGroup(
+        orders: [
+          const pm.OrderOption(
+            type: pm.OrderOptionType.updateDate,
+            asc: false,
+          ),
+        ],
+      );
 
   /// Fills one grid page from [album] starting at native page [startPage],
   /// skipping videos over [MediaSelectionConfig.videoMaxSizeBytes].
@@ -647,7 +640,14 @@ class MediaSelectionBloc
     if (asset == null) return Future.value();
     return _gridThumbnailInFlight[assetId] ??= () async {
       try {
-        final bytes = await asset.thumbnailDataWithSize(size, quality: 80);
+        var bytes = await asset.thumbnailDataWithSize(size, quality: 80);
+        if (bytes == null && asset.type == pm.AssetType.video) {
+          bytes = await asset.thumbnailDataWithSize(
+            const pm.ThumbnailSize.square(200),
+            quality: 70,
+            format: pm.ThumbnailFormat.jpeg,
+          );
+        }
         if (bytes != null && !isClosed) _putGridThumbnail(assetId, bytes);
         return bytes;
       } catch (e) {

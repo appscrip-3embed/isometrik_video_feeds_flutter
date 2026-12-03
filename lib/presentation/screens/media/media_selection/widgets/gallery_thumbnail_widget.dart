@@ -14,6 +14,7 @@ class GalleryThumbnailWidget extends StatefulWidget {
     required this.size,
     required this.cachedThumbnail,
     required this.loadThumbnail,
+    this.isVideo = false,
   });
 
   final String assetId;
@@ -21,6 +22,7 @@ class GalleryThumbnailWidget extends StatefulWidget {
   final Uint8List? Function(String assetId) cachedThumbnail;
   final Future<Uint8List?> Function(String assetId, pm.ThumbnailSize size)
       loadThumbnail;
+  final bool isVideo;
 
   @override
   State<GalleryThumbnailWidget> createState() => _GalleryThumbnailWidgetState();
@@ -71,15 +73,20 @@ class _GalleryThumbnailWidgetState extends State<GalleryThumbnailWidget> {
               width: double.infinity,
               height: double.infinity,
               gaplessPlayback: true,
-              errorBuilder: (_, __, ___) => _brokenIcon,
+              errorBuilder: (_, __, ___) => _failedPlaceholder,
             )
           : _failed
-              ? _brokenIcon
+              ? _failedPlaceholder
               : const SizedBox.expand(),
     );
   }
 
-  Widget get _brokenIcon => const Center(
-        child: Icon(Icons.broken_image_outlined, color: Colors.grey),
+  Widget get _failedPlaceholder => Center(
+        child: Icon(
+          widget.isVideo
+              ? Icons.videocam_outlined
+              : Icons.broken_image_outlined,
+          color: Colors.grey.shade600,
+        ),
       );
 }

@@ -299,6 +299,7 @@ abstract final class CreatePostFlowCoordinator {
     final hostConfig = IsrVideoReelConfig
         .createEditPostConfig.createEditPostUIConfig?.mediaSelectionConfig;
     final base = hostConfig ?? defaultMediaSelectionConfig();
+    final uploadLimits = defaultMediaSelectionConfig();
     return base.copyWith(
       selectMediaTitle: selectMediaTitle ?? base.selectMediaTitle,
       doneButtonText: doneButtonText ?? base.doneButtonText,
@@ -307,6 +308,10 @@ abstract final class CreatePostFlowCoordinator {
       imageMediaLimit: imageMediaLimit ?? base.imageMediaLimit,
       videoMediaLimit: videoMediaLimit ?? base.videoMediaLimit,
       mediaLimit: mediaLimit ?? base.mediaLimit,
+      // Host configs (e.g. Dubly) often set theme/icons only; always align
+      // gallery limits with [CreateEditPostConfig] upload caps.
+      videoMaxDuration: uploadLimits.videoMaxDuration,
+      videoMaxSizeBytes: uploadLimits.videoMaxSizeBytes,
     );
   }
 

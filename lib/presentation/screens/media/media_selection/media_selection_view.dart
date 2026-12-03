@@ -261,6 +261,7 @@ class _MediaSelectionViewState extends State<MediaSelectionView>
         size: _gridThumbnailSize,
         cachedThumbnail: _bloc.cachedGridThumbnail,
         loadThumbnail: _bloc.getGridThumbnail,
+        isVideo: mediaData.mediaType == SelectedMediaType.video,
       );
     }
     if (mediaData.mediaType == SelectedMediaType.video) {
