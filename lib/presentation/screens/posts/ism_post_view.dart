@@ -1397,10 +1397,13 @@ class _PostViewState extends State<IsmPostView>
     return completer.future;
   }
 
+  double get _tabBarTopBelowSafeArea =>
+      _tabBarConfig?.topPaddingBelowSafeArea ?? IsrDimens.twenty;
+
   /// Top padding for post-card lists when the reels tab bar overlays the feed.
   double _overlayTabBarContentInset(BuildContext context) =>
       MediaQuery.paddingOf(context).top +
-      IsrDimens.twenty +
+      _tabBarTopBelowSafeArea +
       kTextTabBarHeight +
       IsrDimens.sixteen;
 
@@ -1438,7 +1441,7 @@ class _PostViewState extends State<IsmPostView>
                 padding: _tabBarConfig?.containerPadding ??
                     EdgeInsets.only(
                         top: MediaQuery.of(context).padding.top +
-                            IsrDimens.twenty,
+                            _tabBarTopBelowSafeArea,
                         bottom: IsrDimens.sixteen),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,

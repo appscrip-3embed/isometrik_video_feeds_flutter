@@ -60,6 +60,7 @@ class TabBarConfig {
   const TabBarConfig({
     this.containerGradient,
     this.containerPadding,
+    this.topPaddingBelowSafeArea,
     this.labelColor,
     this.unselectedLabelColor,
     this.indicatorColor,
@@ -83,6 +84,11 @@ class TabBarConfig {
 
   /// Padding for the tab bar container
   final EdgeInsetsGeometry? containerPadding;
+
+  /// Extra space below the status-bar inset before tab labels (logical px).
+  /// When null, the SDK uses its default top chrome. Set to 0 to align with a
+  /// standard [AppBar] (safe area only).
+  final double? topPaddingBelowSafeArea;
 
   /// Color for selected tab label
   final Color? labelColor;
@@ -135,6 +141,7 @@ class TabBarConfig {
   TabBarConfig copyWith({
     LinearGradient? containerGradient,
     EdgeInsetsGeometry? containerPadding,
+    double? topPaddingBelowSafeArea,
     Color? labelColor,
     Color? unselectedLabelColor,
     Color? indicatorColor,
@@ -155,6 +162,8 @@ class TabBarConfig {
       TabBarConfig(
         containerGradient: containerGradient ?? this.containerGradient,
         containerPadding: containerPadding ?? this.containerPadding,
+        topPaddingBelowSafeArea:
+            topPaddingBelowSafeArea ?? this.topPaddingBelowSafeArea,
         labelColor: labelColor ?? this.labelColor,
         unselectedLabelColor: unselectedLabelColor ?? this.unselectedLabelColor,
         indicatorColor: indicatorColor ?? this.indicatorColor,
