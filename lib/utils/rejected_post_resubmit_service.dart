@@ -508,7 +508,7 @@ class RejectedPostResubmitService {
     var file = File(localPath);
     if (!await file.exists()) return null;
 
-    if (IsrAppConstants.isCompressionEnable) {
+    if (IsrVideoReelConfig.createEditPostConfig.enableUploadCompression) {
       final compressed = await MediaCompressor.compressMedia(
         file,
         isVideo: isVideo,

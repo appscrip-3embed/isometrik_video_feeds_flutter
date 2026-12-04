@@ -358,6 +358,7 @@ class _IsmReelsVideoPlayerViewState extends State<IsmReelsVideoPlayerView>
       ReelsFeedPrecacheCoordinator.isWarmAheadSlot(
         reelIndex: widget.index,
         currentIndex: widget.currentIndex.value,
+        section: widget.postSectionType,
       );
 
   // current media progress tracking
@@ -485,6 +486,32 @@ class _IsmReelsVideoPlayerViewState extends State<IsmReelsVideoPlayerView>
     if (mounted) setState(() {});
   }
 
+  /// When the visible reel paints, rebuild only warm-ahead neighbors so they
+  /// pick up [ReelsFeedPrecacheCoordinator.isWarmAheadSlot] without remounting
+  /// the whole feed (avoids player dispose races).
+  void _onVisibleFirstFrameGateChanged() {
+    if (!mounted) return;
+    if (!widget.reelsConfig.isTabVisible()) return;
+    final ready =
+        ReelsFeedPrecacheCoordinator.visibleFirstFrameReadyIndex.value;
+    if (ready == null || ready != widget.currentIndex.value) return;
+    if (!ReelsFeedPrecacheCoordinator.isDecoderWarmUnlocked(
+      currentIndex: ready,
+      section: widget.postSectionType,
+    )) {
+      return;
+    }
+    if (!_isPreloaded) return;
+    if (!ReelsFeedPrecacheCoordinator.isWarmAheadSlot(
+      reelIndex: widget.index,
+      currentIndex: widget.currentIndex.value,
+      section: widget.postSectionType,
+    )) {
+      return;
+    }
+    setState(() {});
+  }
+
   @override
   void initState() {
     _onStartInit();
@@ -492,6 +519,8 @@ class _IsmReelsVideoPlayerViewState extends State<IsmReelsVideoPlayerView>
     widget.currentIndex.addListener(_onCurrentIndexChanged);
     widget.lifecycleResumeTick?.addListener(_onLifecycleResumeTick);
     VideoMuteController.notifier.addListener(_onGlobalMuteChanged);
+    ReelsFeedPrecacheCoordinator.visibleFirstFrameReadyIndex
+        .addListener(_onVisibleFirstFrameGateChanged);
     IsrVideoReelConfig.hostFeedTabVisibleNotifier
         .addListener(_onHostFeedTabVisibility);
     IsrVideoReelConfig.hostFeedTabVisibleNotifier
@@ -1019,6 +1048,8 @@ class _IsmReelsVideoPlayerViewState extends State<IsmReelsVideoPlayerView>
     widget.currentIndex.removeListener(_onCurrentIndexChanged);
     widget.lifecycleResumeTick?.removeListener(_onLifecycleResumeTick);
     VideoMuteController.notifier.removeListener(_onGlobalMuteChanged);
+    ReelsFeedPrecacheCoordinator.visibleFirstFrameReadyIndex
+        .removeListener(_onVisibleFirstFrameGateChanged);
     IsrVideoReelConfig.hostFeedTabVisibleNotifier
         .removeListener(_onHostFeedTabVisibility);
     IsrVideoReelConfig.hostFeedTabVisibleNotifier
@@ -1412,6 +1443,7 @@ class _IsmReelsVideoPlayerViewState extends State<IsmReelsVideoPlayerView>
       isPreloaded: isPreloaded,
       warmDecoderWhilePreloaded: warmDecoderWhilePreloaded,
       logIndex: logIndex,
+      reelFeedIndex: widget.index,
       initialPosition: _shouldApplyStartPosition(carouselPageIndex)
           ? _startPosition
           : null,

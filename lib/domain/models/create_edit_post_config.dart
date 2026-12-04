@@ -66,6 +66,9 @@ class CreateEditPostConfig {
     this.paidPostAmountSuggestions = const [10, 50, 100, 150],
     this.postVideoMaxDurationSeconds = 60,
     this.postVideoMaxSizeMb = 150,
+    /// Default true: compress oversized camera/gallery clips before upload.
+    /// Skip when MediaUtil.isVideoWithinReelExportBudget after editor/mux.
+    this.enableUploadCompression = true,
   });
 
   final CreateEditPostCallBackConfig? createEditPostCallBackConfig;
@@ -100,6 +103,11 @@ class CreateEditPostConfig {
   /// Videos over this size are hidden in the create-post media grid.
   final int postVideoMaxSizeMb;
 
+  /// When true, run MediaCompressor on upload for assets not already within
+  /// the reel export budget (~2.5–4 Mbps / 720p-class). Host can disable.
+  /// Prefer this over IsrAppConstants.isCompressionEnable.
+  final bool enableUploadCompression;
+
   CreateEditPostConfig copyWith({
     CreateEditPostCallBackConfig? createEditPostCallBackConfig,
     CreateEditPostUIConfig? createEditPostUIConfig,
@@ -114,6 +122,7 @@ class CreateEditPostConfig {
     List<int>? paidPostAmountSuggestions,
     int? postVideoMaxDurationSeconds,
     int? postVideoMaxSizeMb,
+    bool? enableUploadCompression,
   }) =>
       CreateEditPostConfig(
         createEditPostCallBackConfig:
@@ -136,6 +145,8 @@ class CreateEditPostConfig {
         postVideoMaxDurationSeconds:
             postVideoMaxDurationSeconds ?? this.postVideoMaxDurationSeconds,
         postVideoMaxSizeMb: postVideoMaxSizeMb ?? this.postVideoMaxSizeMb,
+        enableUploadCompression:
+            enableUploadCompression ?? this.enableUploadCompression,
       );
 }
 

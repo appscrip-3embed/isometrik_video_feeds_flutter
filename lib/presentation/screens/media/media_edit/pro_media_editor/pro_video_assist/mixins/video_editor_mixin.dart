@@ -135,6 +135,22 @@ mixin VideoEditorMixin<T extends StatefulWidget> on State<T> {
       return null;
     }
 
+    // Reel mezzanine: capped bitrate + optional 720p downscale (see MediaUtil).
+    final cropTransform = parameters.isTransformed
+        ? pve.ExportTransform(
+            width: parameters.cropWidth,
+            height: parameters.cropHeight,
+            rotateTurns: 4 - parameters.rotateTurns,
+            x: parameters.cropX,
+            y: parameters.cropY,
+            flipX: parameters.flipX,
+            flipY: parameters.flipY,
+          )
+        : null;
+    final exportTransform = MediaUtil.reelDownscaleTransform(
+      videoMetadata.resolution,
+      base: cropTransform,
+    );
     final exportModel = pve.VideoRenderData(
       id: taskId,
       videoSegments: [pve.VideoSegment(video: video)],
@@ -147,20 +163,13 @@ mixin VideoEditorMixin<T extends StatefulWidget> on State<T> {
       ],
       startTime: startTime,
       endTime: endTime,
-      transform: parameters.isTransformed
-          ? pve.ExportTransform(
-              width: parameters.cropWidth,
-              height: parameters.cropHeight,
-              rotateTurns: 4 - parameters.rotateTurns,
-              x: parameters.cropX,
-              y: parameters.cropY,
-              flipX: parameters.flipX,
-              flipY: parameters.flipY,
-            )
-          : null,
+      transform: exportTransform,
       enableAudio: proVideoController?.isAudioEnabled ?? true,
       outputFormat: outputFormat,
-      bitrate: resolveExportBitrate(),
+      bitrate: resolveExportBitrate() ?? MediaUtil.reelExportTargetBitrate,
+      qualityConfig: pve.VideoQualityConfig.fromPreset(
+        MediaUtil.reelExportQualityPreset,
+      ),
       shouldOptimizeForNetworkUse: true,
     );
     final directory = await getTemporaryDirectory();
@@ -171,6 +180,10 @@ mixin VideoEditorMixin<T extends StatefulWidget> on State<T> {
       exportModel,
     );
     videoGenerationTime = stopwatch.elapsed;
+    debugPrint(
+      'VideoEditorMixin: generateVideo done in '
+      '${videoGenerationTime.inMilliseconds}ms out=$_outputPath',
+    );
     return _outputPath;
   }
 }

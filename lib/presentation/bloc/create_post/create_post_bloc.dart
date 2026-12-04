@@ -20,6 +20,10 @@ import 'package:video_compress/video_compress.dart';
 part 'create_post_event.dart';
 part 'create_post_state.dart';
 
+/// Host [CreateEditPostConfig.enableUploadCompression] (default true).
+bool get _sdkUploadCompressionEnabled =>
+    IsrVideoReelConfig.createEditPostConfig.enableUploadCompression;
+
 class MediaUploadProgress {
   MediaUploadProgress({
     required this.currentFileIndex,
@@ -473,8 +477,8 @@ class CreatePostBloc extends Bloc<CreatePostEvent, CreatePostState> {
               ),
       );
 
-      // 🔥 Compress media files one by one
-      if (IsrAppConstants.isCompressionEnable) {
+      // Compress oversized camera/gallery assets (skips if already on reel budget).
+      if (_sdkUploadCompressionEnabled) {
         // Store the length to avoid concurrent modification during compression
         final mediaListLength = _mediaDataList.length;
         for (var i = 0; i < mediaListLength; i++) {
@@ -1535,7 +1539,7 @@ class CreatePostBloc extends Bloc<CreatePostEvent, CreatePostState> {
 
       if (needsMainUpload) {
         File? compressedFile;
-        if (IsrAppConstants.isCompressionEnable && !mediaData.isCompressed) {
+        if (_sdkUploadCompressionEnabled && !mediaData.isCompressed) {
           compressedFile = await _compressFile(
             File(mediaData.localPath ?? ''),
             mediaData.mediaType?.mediaType ?? MediaType.photo,
@@ -1617,7 +1621,7 @@ class CreatePostBloc extends Bloc<CreatePostEvent, CreatePostState> {
       if (needsThumbnailUpload) {
         final previewLocalPath = mediaData.coverFileLocalPath ?? mediaData.previewUrl;
         File? thumbCompressed;
-        if (IsrAppConstants.isCompressionEnable) {
+        if (_sdkUploadCompressionEnabled) {
           thumbCompressed = await _compressFile(
             File(previewLocalPath ?? ''),
             MediaType.photo,
@@ -1707,7 +1711,7 @@ class CreatePostBloc extends Bloc<CreatePostEvent, CreatePostState> {
       uploadIndex++;
       final coverFileName = previewItem.fileName ?? 'cover_image';
       File? compressedFile;
-      if (IsrAppConstants.isCompressionEnable) {
+      if (_sdkUploadCompressionEnabled) {
         compressedFile = await _compressFile(
           File(previewItem.localFilePath ?? ''),
           MediaType.photo,

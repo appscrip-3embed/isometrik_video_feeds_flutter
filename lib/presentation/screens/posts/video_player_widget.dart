@@ -49,6 +49,8 @@ class VideoPlayerWidget extends StatefulWidget {
     /// When [isPreloaded] is true, still prepare the decoder for the next reel
     /// (paused, no autoplay) so a vertical scroll does not cold-start playback.
     this.warmDecoderWhilePreloaded = false,
+    /// Vertical reels feed index — used for first-frame gate + TTFF logs.
+    this.reelFeedIndex,
   });
 
   final String mediaUrl;
@@ -69,6 +71,9 @@ class VideoPlayerWidget extends StatefulWidget {
   final bool visibilityManagedByParent;
   final PostSectionType? postSectionType;
   final String? logIndex;
+
+  /// Host vertical feed index (For You / Following). Null for overlays.
+  final int? reelFeedIndex;
 
   /// Notifies when play/pause state changes (e.g. feed play icon overlay).
   final VoidCallback? onPlaybackStateChanged;
@@ -159,6 +164,10 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
   /// Reuse: do not hide the cover on [initialize] alone — iOS textures often
   /// paint black for 1–N frames after init (quick shutter between thumb & video).
   bool _firstFrameReady = false;
+
+  /// Wall-clock start of the latest init attempt (TTFF debug).
+  DateTime? _ttffInitStartedAt;
+  bool _ttffLoggedWarmHit = false;
 
   bool _isVideoCompleted = false;
   bool _appliedInitialSeek = false;
@@ -301,10 +310,18 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
         final size = handoff.controller.videoSize;
         _hasValidVideoSize = size.width > 0 && size.height > 0;
       }
+      if (_firstFrameReady) {
+        _ttffLoggedWarmHit = true;
+        _logTtffAndUnlockPrecache();
+      }
       unawaited(_completeHandoffAccept(handoff));
       _startControllerReadyCheck();
     } else {
       _adoptWarmControllerIfCached();
+      if (_firstFrameReady) {
+        _ttffLoggedWarmHit = true;
+        _logTtffAndUnlockPrecache();
+      }
       if (_shouldInitializeOnMount) {
         _initializeVideoPlayer();
         _startControllerReadyCheck();
@@ -675,6 +692,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
 
     final generation = ++_initGeneration;
     _isInitializing = true;
+    _ttffInitStartedAt ??= DateTime.now();
     _scheduleLoadingSpinnerIfNeeded();
 
     // A warm controller is already on screen. Don't rebuild into the loader.
@@ -692,6 +710,14 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
           _videoPlayerController!.isInitialized &&
           !_videoPlayerController!.isDisposed) {
         _isInitializing = false;
+        if (!_ttffLoggedWarmHit) {
+          _ttffLoggedWarmHit = true;
+          debugPrint(
+            'VideoPlayerWidget TTFF: warm-hit-at-init '
+            'index=${widget.reelFeedIndex ?? widget.logIndex} '
+            'url=${widget.mediaUrl}',
+          );
+        }
       }
 
       // OPTIMIZATION: Try to get already cached and initialized controller first
@@ -1158,6 +1184,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     void commit() {
       if (_isDisposed || !mounted || _firstFrameReady) return;
       setState(() => _firstFrameReady = true);
+      _logTtffAndUnlockPrecache();
     }
 
     final isCupertino = defaultTargetPlatform == TargetPlatform.iOS ||
@@ -1169,6 +1196,37 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     } else {
       commit();
     }
+  }
+
+  /// Logs time-to-first-frame and unlocks next-reel decoder warm for the feed.
+  void _logTtffAndUnlockPrecache() {
+    final started = _ttffInitStartedAt;
+    if (started != null) {
+      final ttffMs = DateTime.now().difference(started).inMilliseconds;
+      final warm = _ttffLoggedWarmHit ? 'warm' : 'cold';
+      debugPrint(
+        'VideoPlayerWidget TTFF: ${ttffMs}ms ($warm) '
+        'index=${widget.reelFeedIndex ?? widget.logIndex} '
+        'url=${widget.mediaUrl}',
+      );
+    }
+
+    // Only the visible (non-preloaded) host-feed reel unlocks ahead warm.
+    final feedIndex = widget.reelFeedIndex;
+    if (feedIndex == null ||
+        !widget.isHostFeedPlayer ||
+        widget.isPreloaded ||
+        widget.releaseSurface) {
+      return;
+    }
+    // Hidden tabs / covered players must not unlock global decoder warm.
+    if (widget.isParentVisible != null && !widget.isParentVisible!()) {
+      return;
+    }
+    ReelsFeedPrecacheCoordinator.notifyVisibleReelFirstFrameReady(
+      feedIndex,
+      section: widget.postSectionType,
+    );
   }
 
   void _applyPlaybackProgress() {
