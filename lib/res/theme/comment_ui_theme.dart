@@ -42,9 +42,10 @@ abstract final class CommentUiTheme {
     final sizes = IsrVideoReelConfig.socialConfig.textSizeConfig;
     final primary = IsrColors.primaryTextColor;
     final secondary = IsrColors.secondaryTextColor;
-    final sheetBg =
-        bottomSheetBackgroundColor ??
-        IsrColors.dialogColor;
+    // Prefer dedicated bottom-sheet surface; [dialogColor] is often light "cards".
+    final sheetBg = bottomSheetBackgroundColor ??
+        IsrVideoReelConfig.socialConfig.colorsConfig?.bottomSheetBackgroundColor ??
+        (isDark ? IsrColors.scaffoldColor : IsrColors.dialogColor);
     final primaryBrand = IsrColors.appColor;
     final onPrimary = IsrColors.buttonTextColor;
     final error = IsrColors.error;

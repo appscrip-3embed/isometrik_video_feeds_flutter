@@ -1793,9 +1793,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                   Text(
                     IsrTranslationFile.beTheFirstOneToPostAComment,
                     style: _placeholderConfig?.subtitleStyle ??
-                        IsrStyles.primaryText12.copyWith(
-                          color: '606060'.toColor(),
-                        ),
+                        IsrStyles.secondaryText12,
                     textAlign: TextAlign.center,
                   ),
                 ],
