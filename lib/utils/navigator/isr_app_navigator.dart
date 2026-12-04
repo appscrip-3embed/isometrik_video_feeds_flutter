@@ -479,7 +479,7 @@ class IsrAppNavigator {
   }) async {
     if (mediaItems.isEmpty) return null;
 
-    final mediaEditConfig = GalleryVideoTrimUtil.defaultMediaEditConfig();
+    final mediaEditConfig = CreatePostFlowCoordinator.resolvedMediaEditConfig();
     final page = me.MediaEditView(
       mediaDataList: mediaItems,
       mediaEditConfig: mediaEditConfig,

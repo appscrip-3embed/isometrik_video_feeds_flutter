@@ -104,9 +104,8 @@ StickerEditorConfigs stickerEditorConfigs(MediaEditConfig mediaEditConfig) =>
       ),
     );
 
-/// White system bars with dark status/nav icons (light-content overlay).
 SystemUiOverlayStyle mediaEditorUiOverlay(MediaEditConfig mediaEditConfig) =>
-    IsrSystemUi.lightBarsOverlay(background: mediaEditConfig.whiteColor);
+    IsrSystemUi.overlay(background: mediaEditConfig.backgroundColor);
 
 MainEditorConfigs mainEditorConfig(MediaEditConfig mediaEditConfig) =>
     MainEditorConfigs(
@@ -116,10 +115,10 @@ MainEditorConfigs mainEditorConfig(MediaEditConfig mediaEditConfig) =>
       style: MainEditorStyle(
         uiOverlayStyle: mediaEditorUiOverlay(mediaEditConfig),
         appBarColor: mediaEditConfig.blackColor,
-        appBarBackground: mediaEditConfig.whiteColor.changeOpacity(0.3),
-        bottomBarBackground: mediaEditConfig.whiteColor,
+        appBarBackground: mediaEditConfig.backgroundColor.changeOpacity(0.3),
+        bottomBarBackground: mediaEditConfig.backgroundColor,
         bottomBarColor: mediaEditConfig.primaryTextColor,
-        background: mediaEditConfig.whiteColor,
+        background: mediaEditConfig.backgroundColor,
         outsideCaptureAreaLayerOpacity: 0,
       ),
       widgets: buildMainEditorWidgets(mediaEditConfig),

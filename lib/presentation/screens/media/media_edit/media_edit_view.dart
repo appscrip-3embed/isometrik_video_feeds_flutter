@@ -444,8 +444,8 @@ class _MediaEditViewState extends State<MediaEditView>
     }
   }
 
-  SystemUiOverlayStyle get _systemUiOverlay => IsrSystemUi.lightBarsOverlay(
-        background: widget.mediaEditConfig.whiteColor,
+  SystemUiOverlayStyle get _systemUiOverlay => IsrSystemUi.overlay(
+        background: widget.mediaEditConfig.appBarColor,
       );
 
   @override
@@ -466,7 +466,7 @@ class _MediaEditViewState extends State<MediaEditView>
           child: AnnotatedRegion<SystemUiOverlayStyle>(
             value: _systemUiOverlay,
             child: Scaffold(
-              backgroundColor: widget.mediaEditConfig.whiteColor,
+              backgroundColor: widget.mediaEditConfig.backgroundColor,
               body: SafeArea(
                 child: BlocBuilder<MediaEditBloc, MediaEditState>(
                   buildWhen: (previous, current) =>
@@ -506,7 +506,8 @@ class _MediaEditViewState extends State<MediaEditView>
                                     : IsrTranslationFile.applyingSoundSubtitle,
                                 primaryColor: widget.mediaEditConfig.primaryColor,
                                 textColor: widget.mediaEditConfig.primaryTextColor,
-                                backgroundColor: widget.mediaEditConfig.whiteColor,
+                                backgroundColor:
+                                    widget.mediaEditConfig.backgroundColor,
                                 fontFamily: widget.mediaEditConfig.primaryFontFamily,
                                 useThemeSurfaces: true,
                               ),
@@ -537,7 +538,7 @@ class _MediaEditViewState extends State<MediaEditView>
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
-            color: Colors.white,
+            color: widget.mediaEditConfig.appBarColor,
             boxShadow: [
               BoxShadow(
                 color: Colors.black.withValues(alpha: 0.1),

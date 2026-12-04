@@ -13,12 +13,18 @@ class GalleryVideoTrimUtil {
   static int get defaultMaxSeconds =>
       IsrVideoReelConfig.createEditPostConfig.postVideoMaxDurationSeconds;
 
+  /// Theme-aware defaults; prefer [CreatePostFlowCoordinator.resolvedMediaEditConfig]
+  /// so host [CreateEditPostUIConfig.mediaEditConfig] (e.g. Dubly dark mode) applies.
   static MediaEditConfig defaultMediaEditConfig() => MediaEditConfig(
         primaryColor: IsrColors.appColor,
         primaryTextColor: IsrColors.primaryTextColor,
-        backgroundColor: Colors.white,
-        appBarColor: Colors.white,
+        backgroundColor: IsrColors.scaffoldColor,
+        appBarColor: IsrColors.appBarColor,
+        greyColor: IsrColors.secondaryTextColor,
+        blackColor: IsrColors.black,
+        whiteColor: IsrColors.white,
         primaryFontFamily: IsrAppConstants.primaryFontFamily,
+        closeIcon: MediaEditConstant.closeIcon(color: IsrColors.primaryTextColor),
         mediaEditorStickersConfig:
             IsrVideoReelConfig.createEditPostConfig.mediaEditorStickersConfig,
       );

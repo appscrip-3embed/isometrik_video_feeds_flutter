@@ -21,6 +21,26 @@ import 'package:ism_video_reel_player/utils/utils.dart';
 import 'package:lottie/lottie.dart';
 import 'package:video_player/video_player.dart';
 
+/// Schedule date/time pickers follow host [ThemeConfig] (light/dark).
+Widget _createPostSchedulePickerTheme(BuildContext context, Widget? child) {
+  final brightness =
+      IsrVideoReelConfig.socialConfig.themeConfig?.brightness ?? Brightness.light;
+  return Theme(
+    data: Theme.of(context).copyWith(
+      brightness: brightness,
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: IsrColors.appColor,
+        brightness: brightness,
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: IsrColors.scaffoldColor,
+        surfaceTintColor: IsrColors.scaffoldColor,
+      ),
+    ),
+    child: child!,
+  );
+}
+
 class PostAttributeView extends StatefulWidget {
   const PostAttributeView({
     super.key,
@@ -734,7 +754,8 @@ class _PostAttributeViewState extends State<PostAttributeView> with WidgetsBindi
       );
 
   Widget _buildPage() => Scaffold(
-        backgroundColor: _postAttributeConfig?.scaffoldBackgroundColor ?? Colors.white,
+        backgroundColor:
+            _postAttributeConfig?.scaffoldBackgroundColor ?? IsrColors.scaffoldColor,
         appBar: IsmCustomAppBarWidget(
           backgroundColor: _postAttributeConfig?.appBarConfig?.backgroundColor,
           titleText:
@@ -1022,7 +1043,8 @@ class _PostAttributeViewState extends State<PostAttributeView> with WidgetsBindi
               padding: _postAttributeConfig?.postButtonConfig?.padding ??
                   IsrDimens.edgeInsetsAll(20.responsiveDimension),
               decoration: BoxDecoration(
-                color: _postAttributeConfig?.bottomBarBackgroundColor ?? Colors.white,
+                color: _postAttributeConfig?.bottomBarBackgroundColor ??
+                    IsrColors.scaffoldColor,
                 boxShadow: [
                   BoxShadow(
                     color: Colors.grey.withValues(alpha: 0.1),
@@ -1651,9 +1673,10 @@ class _PostAttributeViewState extends State<PostAttributeView> with WidgetsBindi
 
     return StatefulBuilder(
       builder: (context, setModalState) => Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.only(
+        decoration: BoxDecoration(
+          color: _postAttributeConfig?.scaffoldBackgroundColor ??
+              IsrColors.scaffoldColor,
+          borderRadius: const BorderRadius.only(
             topLeft: Radius.circular(20),
             topRight: Radius.circular(20),
           ),
@@ -1712,49 +1735,7 @@ class _PostAttributeViewState extends State<PostAttributeView> with WidgetsBindi
                         initialDate: selectedDate,
                         firstDate: _createPostBloc.getBufferedDate(),
                         lastDate: DateTime.now().add(const Duration(days: 365)),
-                        builder: (context, child) => Theme(
-                          data: Theme.of(context).copyWith(
-                            colorScheme: const ColorScheme.light(
-                              primary: Colors.black,
-                              onPrimary: Colors.white,
-                              surface: Colors.white,
-                              onSurface: Colors.black,
-                              secondary: Colors.black,
-                              onSecondary: Colors.white,
-                              surfaceContainerHighest: Color(0xFFF5F5F5),
-                              onSurfaceVariant: Colors.black54,
-                            ),
-                            dialogTheme: const DialogThemeData(
-                              backgroundColor: Colors.white,
-                              surfaceTintColor: Colors.white,
-                              elevation: 8,
-                            ),
-                            textButtonTheme: TextButtonThemeData(
-                              style: TextButton.styleFrom(
-                                foregroundColor: Colors.black,
-                              ),
-                            ),
-                            datePickerTheme: const DatePickerThemeData(
-                              backgroundColor: Colors.white,
-                              surfaceTintColor: Colors.white,
-                              headerBackgroundColor: Colors.white,
-                              headerForegroundColor: Colors.black,
-                              weekdayStyle: TextStyle(
-                                color: Colors.black54,
-                                fontWeight: FontWeight.w500,
-                              ),
-                              dayStyle: TextStyle(
-                                color: Colors.black,
-                                fontWeight: FontWeight.w400,
-                              ),
-                              yearStyle: TextStyle(
-                                color: Colors.black,
-                                fontWeight: FontWeight.w400,
-                              ),
-                            ),
-                          ),
-                          child: child!,
-                        ),
+                        builder: _createPostSchedulePickerTheme,
                       );
                       if (pickedDate != null) {
                         selectedDate = DateTime(
@@ -1808,45 +1789,7 @@ class _PostAttributeViewState extends State<PostAttributeView> with WidgetsBindi
                       final pickedTime = await showTimePicker(
                         context: context,
                         initialTime: selectedTime,
-                        builder: (context, child) => Theme(
-                          data: Theme.of(context).copyWith(
-                            colorScheme: const ColorScheme.light(
-                              primary: Colors.black,
-                              onPrimary: Colors.white,
-                              surface: Colors.white,
-                              onSurface: Colors.black,
-                              outline: Color(0xFFE0E0E0),
-                              secondary: Colors.black,
-                              onSecondary: Colors.white,
-                            ),
-                            dialogTheme: const DialogThemeData(
-                              backgroundColor: Colors.white,
-                              surfaceTintColor: Colors.white,
-                            ),
-                            textButtonTheme: TextButtonThemeData(
-                              style: TextButton.styleFrom(
-                                foregroundColor: Colors.black,
-                              ),
-                            ),
-                            // timePickerTheme: const TimePickerThemeData(
-                            //   backgroundColor: Colors.white,
-                            //   dialBackgroundColor: Color(0xFFF5F5F5),
-                            //   dialHandColor: Colors.black,
-                            //   dialTextColor: Colors.black,
-                            //   hourMinuteTextColor: Colors.black,
-                            //   hourMinuteColor: Color(0xFFF5F5F5),
-                            //   dayPeriodTextColor: Colors.black,
-                            //   dayPeriodColor: Color(0xFFF5F5F5),
-                            //   dayPeriodBorderSide: BorderSide(
-                            //     color: Color(0xFFE0E0E0),
-                            //     width: 1,
-                            //   ),
-                            //   entryModeIconColor: Colors.black,
-                            //   helpTextStyle: TextStyle(color: Colors.black),
-                            // ),
-                          ),
-                          child: child!,
-                        ),
+                        builder: _createPostSchedulePickerTheme,
                       );
                       if (pickedTime != null) {
                         selectedTime = pickedTime;

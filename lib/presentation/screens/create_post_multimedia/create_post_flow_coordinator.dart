@@ -128,7 +128,7 @@ abstract final class CreatePostFlowCoordinator {
     MediaEditSoundItem? initialSound,
     TransitionType? transitionType,
   }) async {
-    final mediaEditConfig = GalleryVideoTrimUtil.defaultMediaEditConfig();
+    final mediaEditConfig = resolvedMediaEditConfig();
     final result = await IsrAppNavigator.pushCreatePostFlowRoute<CreatePostFlowResult>(
       context,
       page: Builder(
@@ -287,6 +287,13 @@ abstract final class CreatePostFlowCoordinator {
 
   /// Host [CreateEditPostUIConfig.mediaSelectionConfig] when set, otherwise
   /// [defaultMediaSelectionConfig] with optional overrides.
+  /// Host [CreateEditPostUIConfig.mediaEditConfig] when set, otherwise
+  /// [GalleryVideoTrimUtil.defaultMediaEditConfig].
+  static me.MediaEditConfig resolvedMediaEditConfig() =>
+      IsrVideoReelConfig
+          .createEditPostConfig.createEditPostUIConfig?.mediaEditConfig ??
+      GalleryVideoTrimUtil.defaultMediaEditConfig();
+
   static ms.MediaSelectionConfig resolvedMediaSelectionConfig({
     String? selectMediaTitle,
     String? doneButtonText,
