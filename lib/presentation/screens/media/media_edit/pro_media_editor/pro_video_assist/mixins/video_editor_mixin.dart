@@ -116,10 +116,20 @@ mixin VideoEditorMixin<T extends StatefulWidget> on State<T> {
         resolution: videoMetadata.resolution,
       );
 
+  /// True when export is trim-only (no filters / layers / crop) — use FFmpeg.
+  bool _isTrimOnlyExport(CompleteParameters parameters) {
+    if (parameters.isTransformed) return false;
+    if (parameters.layers.isNotEmpty) return false;
+    if (parameters.blur > 0.001) return false;
+    if (parameters.matrixFilterList.isNotEmpty) return false;
+    if (parameters.matrixTuneAdjustmentsList.isNotEmpty) return false;
+    return true;
+  }
+
   /// Generates the final video based on the given [parameters].
   ///
-  /// Applies blur, color filters, cropping, rotation, flipping, and trimming
-  /// before exporting. Measures and stores the generation time.
+  /// Trim-only gallery exports use [MediaUtil.trimVideoSegment] (FFmpeg copy /
+  /// HW encode). Full editor changes still go through ProVideoEditor.
   Future<String?> generateVideo(CompleteParameters parameters) async {
     final stopwatch = Stopwatch()..start();
 
@@ -133,6 +143,31 @@ mixin VideoEditorMixin<T extends StatefulWidget> on State<T> {
         '($startTime -> $endTime)',
       );
       return null;
+    }
+
+    // Gallery "Trim video" / trim-bar Done — do not full-reencode via ProVideo.
+    if (_isTrimOnlyExport(parameters)) {
+      try {
+        final inputPath = await video.safeFilePath();
+        final start = startTime ?? Duration.zero;
+        final end = endTime ?? videoMetadata.duration;
+        final trimmed = await MediaUtil.trimVideoSegment(
+          inputPath: inputPath,
+          start: start,
+          end: end,
+        );
+        if (trimmed != null && trimmed.isNotEmpty) {
+          _outputPath = trimmed;
+          videoGenerationTime = stopwatch.elapsed;
+          debugPrint(
+            'VideoEditorMixin: trim-only FFmpeg export in '
+            '${videoGenerationTime.inMilliseconds}ms out=$_outputPath',
+          );
+          return _outputPath;
+        }
+      } catch (e, st) {
+        debugPrint('VideoEditorMixin: trim-only fast path failed: $e\n$st');
+      }
     }
 
     // Reel mezzanine: capped bitrate + optional 720p downscale (see MediaUtil).

@@ -1175,6 +1175,12 @@ class MediaUtil {
     }
   }
 
+  /// Trims [inputPath] to `[start, end)`.
+  ///
+  /// **Fast path (reuse):** FFmpeg `-c copy` (seconds), then optional HW
+  /// re-encode at [reelExportTargetBitrate] when the copy is still over the
+  /// reel budget (long camera clips). ProVideoEditor is last resort — it was
+  /// the main reason 1‑min gallery trim felt like minutes.
   static Future<String?> trimVideoSegment({
     required String inputPath,
     required Duration start,
@@ -1188,12 +1194,6 @@ class MediaUtil {
       return null;
     }
 
-    final dir = await getTemporaryDirectory();
-    final outputPath = path.join(
-      dir.path,
-      'trim_${const Uuid().v4()}.mp4',
-    );
-
     const slack = Duration(milliseconds: 250);
     final durationMs = await _videoDurationMs(input.path);
     if (durationMs > 0 &&
@@ -1202,25 +1202,154 @@ class MediaUtil {
       return input.path;
     }
 
+    final dir = await getTemporaryDirectory();
+    final copyOut = path.join(
+      dir.path,
+      'trim_copy_${const Uuid().v4()}.mp4',
+    );
+    final encodeOut = path.join(
+      dir.path,
+      'trim_enc_${const Uuid().v4()}.mp4',
+    );
+
+    // 1) Instant stream copy (no pixel re-encode).
+    final copied = await _trimWithFfmpeg(
+      inputPath: input.path,
+      outputPath: copyOut,
+      start: start,
+      end: end,
+      reencode: false,
+    );
+    if (copied != null) {
+      if (await isVideoWithinReelExportBudget(copied)) {
+        return copied;
+      }
+      // Copy kept camera bitrate — one HW pass to reel mezzanine.
+      final encoded = await _trimWithFfmpeg(
+        inputPath: input.path,
+        outputPath: encodeOut,
+        start: start,
+        end: end,
+        reencode: true,
+      );
+      if (encoded != null) {
+        await _deleteIfExists(File(copied));
+        return encoded;
+      }
+      // Prefer usable copy over failing the trim UI.
+      return copied;
+    }
+
+    // 2) HW encode trim if copy failed (odd codecs / edit lists).
+    final encodedOnly = await _trimWithFfmpeg(
+      inputPath: input.path,
+      outputPath: encodeOut,
+      start: start,
+      end: end,
+      reencode: true,
+    );
+    if (encodedOnly != null) return encodedOnly;
+
+    // 3) ProVideoEditor fallback (slow — keep for awkward assets).
+    final proOut = path.join(dir.path, 'trim_pro_${const Uuid().v4()}.mp4');
     try {
-      final bitrate = await _exportBitrateForVideoPath(input.path);
-      final renderData = VideoRenderData(
+      final bitrate =
+          await _exportBitrateForVideoPath(input.path) ?? reelExportTargetBitrate;
+      final renderData = VideoRenderData.withQualityPreset(
         id: 'trim_${const Uuid().v4()}',
         videoSegments: [
           VideoSegment(video: EditorVideo.file(input)),
         ],
+        qualityPreset: reelExportQualityPreset,
         startTime: start,
         endTime: end,
         outputFormat: VideoOutputFormat.mp4,
-        bitrate: bitrate,
+        bitrateOverride: bitrate,
         shouldOptimizeForNetworkUse: true,
       );
-      return _renderVideoToFile(outputPath, renderData);
+      return _renderVideoToFile(proOut, renderData);
     } catch (e, st) {
       AppLog.error('trimVideoSegment: $e\n$st');
-      await _deleteIfExists(File(outputPath));
+      await _deleteIfExists(File(proOut));
       return null;
     }
+  }
+
+  /// FFmpeg trim. [reencode] false → `-c copy`; true → platform H.264 @ reel bitrate.
+  static Future<String?> _trimWithFfmpeg({
+    required String inputPath,
+    required String outputPath,
+    required Duration start,
+    required Duration end,
+    required bool reencode,
+  }) async {
+    final sw = Stopwatch()..start();
+    await _deleteIfExists(File(outputPath));
+
+    final startSec = start.inMicroseconds / 1e6;
+    final durSec = (end - start).inMicroseconds / 1e6;
+    if (durSec <= 0) return null;
+
+    final ss = startSec.toStringAsFixed(3);
+    final t = durSec.toStringAsFixed(3);
+
+    final List<String> attempts;
+    if (!reencode) {
+      // Input seek + stream copy — near-instant for gallery "Done" on trim.
+      attempts = [
+        '-y -ss $ss -i "$inputPath" -t $t '
+            '-map 0:v:0 -map 0:a? -c copy -avoid_negative_ts make_zero '
+            '-movflags +faststart "$outputPath"',
+      ];
+    } else {
+      final bitrateK = (reelExportTargetBitrate / 1000).round();
+      final encodes = <String>[];
+      if (Platform.isAndroid) {
+        encodes.add(
+          '-c:v h264_mediacodec -b:v ${bitrateK}k -pix_fmt yuv420p -fps_mode cfr',
+        );
+      } else if (Platform.isIOS || Platform.isMacOS) {
+        encodes.add(
+          '-c:v h264_videotoolbox -b:v ${bitrateK}k -pix_fmt yuv420p -fps_mode cfr',
+        );
+      }
+      encodes.add('-c:v mpeg4 -q:v 5 -fps_mode cfr');
+      attempts = [
+        for (final enc in encodes)
+          '-y -ss $ss -i "$inputPath" -t $t '
+              '-map 0:v:0 -map 0:a? $enc -c:a aac -b:a 128k '
+              '-movflags +faststart "$outputPath"',
+      ];
+    }
+
+    for (final cmd in attempts) {
+      try {
+        debugPrint('MediaUtil: FFmpeg trim (reencode=$reencode): $cmd');
+        final session = await FFmpegKit.execute(cmd);
+        final code = await session.getReturnCode();
+        if (!ReturnCode.isSuccess(code)) {
+          final logs = await session.getAllLogsAsString();
+          AppLog.error('MediaUtil: FFmpeg trim failed: $logs');
+          await _deleteIfExists(File(outputPath));
+          continue;
+        }
+        final out = File(outputPath);
+        if (!await out.exists() || await out.length() < 64) {
+          await _deleteIfExists(out);
+          continue;
+        }
+        debugPrint(
+          'MediaUtil: FFmpeg trim ok in ${sw.elapsedMilliseconds}ms '
+          'reencode=$reencode '
+          'sizeMb=${(await out.length() / (1024 * 1024)).toStringAsFixed(2)}',
+        );
+        return outputPath;
+      } catch (e, st) {
+        AppLog.error('MediaUtil: FFmpeg trim exception: $e\n$st');
+        await _deleteIfExists(File(outputPath));
+      }
+    }
+    return null;
   }
 
   static Future<int> videoDurationSeconds(String videoPath) async {
