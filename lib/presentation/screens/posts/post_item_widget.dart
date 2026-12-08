@@ -6,7 +6,6 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:ism_video_reel_player/domain/domain.dart';
 import 'package:ism_video_reel_player/isr_video_reel_config.dart';
 import 'package:ism_video_reel_player/presentation/presentation.dart';
-import 'package:ism_video_reel_player/utils/isr_active_video_player_registry.dart';
 import 'package:ism_video_reel_player/utils/utils.dart';
 import 'package:preload_page_view/preload_page_view.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -94,6 +93,9 @@ class _PostItemWidgetState extends State<PostItemWidget>
   Timer? _scrollAheadDebounce;
   int? _scrollAheadPrecacheIndex;
 
+  /// Re-warm with decoder after visible reel paints first frame.
+  VoidCallback? _firstFrameGateListener;
+
   // Track refresh count for each index to force rebuild
   final Map<int, int> _refreshCounts = {};
 
@@ -117,6 +119,31 @@ class _PostItemWidgetState extends State<PostItemWidget>
         PreloadPageController(initialPage: widget.startingPostIndex ?? 0);
     _currentIndex = ValueNotifier<int>(widget.startingPostIndex ?? 0);
     _sectionForegroundResumeHandler = _onSectionForegroundResume;
+    // Stale gate for this section (e.g. remount) would unlock decoder warm
+    // before the visible reel paints — clear only this section's ownership.
+    ReelsFeedPrecacheCoordinator.clearVisibleFirstFrameGate(
+      section: widget.postSectionType,
+    );
+    _firstFrameGateListener = () {
+      final readyIndex =
+          ReelsFeedPrecacheCoordinator.visibleFirstFrameReadyIndex.value;
+      if (readyIndex == null || !mounted) return;
+      if (readyIndex != _currentIndex.value) return;
+      if (!ReelsFeedPrecacheCoordinator.isDecoderWarmUnlocked(
+        currentIndex: readyIndex,
+        section: widget.postSectionType,
+      )) {
+        return;
+      }
+      // Inactive For You / Following host must not warm decoders in the background.
+      if (!widget.reelsConfig.isTabVisible()) return;
+      // Do NOT setState the whole PreloadPageView here — remounts players and
+      // races dispose. warmWindow high-priority precache fills the pool; the
+      // adjacent slot adopts on scroll. IsmReelsVideoPlayerView also listens.
+      _warmReelsAroundIndex(readyIndex);
+    };
+    ReelsFeedPrecacheCoordinator.visibleFirstFrameReadyIndex
+        .addListener(_firstFrameGateListener!);
     final section = widget.postSectionType;
     if (section != null) {
       IsrVideoReelConfig.registerSectionForegroundResume(
@@ -195,19 +222,19 @@ class _PostItemWidgetState extends State<PostItemWidget>
       if (_scrollAheadPrecacheIndex == ahead) return;
       _scrollAheadPrecacheIndex = ahead;
       unawaited(_doMediaCaching(ahead));
-      ReelsFeedPrecacheCoordinator.warmWindow(
-        cache: _videoCacheManager,
-        reels: _reelsDataList,
-        currentIndex: dragTarget,
-      );
+      // Mid-swipe: user is leaving current — allow decoder warm without gate.
+      _warmReelsAroundIndex(dragTarget, forceDecoderWarm: true);
     });
   }
 
-  void _warmReelsAroundIndex(int currentIndex) {
+  void _warmReelsAroundIndex(int currentIndex, {bool forceDecoderWarm = false}) {
+    if (!widget.reelsConfig.isTabVisible()) return;
     ReelsFeedPrecacheCoordinator.warmWindow(
       cache: _videoCacheManager,
       reels: _reelsDataList,
       currentIndex: currentIndex,
+      section: widget.postSectionType,
+      forceDecoderWarm: forceDecoderWarm,
     );
   }
 
@@ -379,6 +406,16 @@ class _PostItemWidgetState extends State<PostItemWidget>
   @override
   void dispose() {
     _scrollAheadDebounce?.cancel();
+    final gateListener = _firstFrameGateListener;
+    if (gateListener != null) {
+      ReelsFeedPrecacheCoordinator.visibleFirstFrameReadyIndex
+          .removeListener(gateListener);
+      _firstFrameGateListener = null;
+    }
+    // Drop this section's gate so remount / tab return does not inherit unlock.
+    ReelsFeedPrecacheCoordinator.clearVisibleFirstFrameGate(
+      section: widget.postSectionType,
+    );
     final section = widget.postSectionType;
     if (section != null) {
       IsrVideoReelConfig.unregisterSectionForegroundResume(section);
@@ -731,6 +768,11 @@ class _PostItemWidgetState extends State<PostItemWidget>
                       onPageChanged: (index) {
                         _currentIndex.value = index;
                         _scrollAheadPrecacheIndex = null;
+                        // New visible reel must earn first-frame before we steal
+                        // bandwidth for the next decoder warm.
+                        ReelsFeedPrecacheCoordinator.clearVisibleFirstFrameGate(
+                          section: widget.postSectionType,
+                        );
                         _warmReelsAroundIndex(index);
                         _schedulePlaybackResumeForCurrentPage();
                         unawaited(_doMediaCaching(index));

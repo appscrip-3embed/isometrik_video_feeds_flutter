@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart';
 import 'package:ism_video_reel_player/domain/domain.dart';
 import 'package:ism_video_reel_player/isr_video_reel_config.dart';
 import 'package:ism_video_reel_player/presentation/presentation.dart';
@@ -15,10 +16,14 @@ import 'package:ism_video_reel_player/utils/utils.dart';
 ///
 /// **Decoder budget (reuse later):** Mobile keeps at most **one** warm decoder
 /// ahead of the visible reel (no behind warm). Combined with the visible player
-/// that matches [StandardVideoNonPreloadedManager] soft-cap (~2 live). Extra
-/// ahead/behind warm used to pin multiple AVPlayers/MediaCodec sessions and
-/// looked like "minutes to load" on short clips (especially iOS progressive MP4).
-/// Desktop may warm more aggressively via [aheadCount].
+/// that matches [StandardVideoNonPreloadedManager] soft-cap (~2 live).
+///
+/// **Bandwidth gate:** High-priority decoder warm waits until the visible reel
+/// reports first frame ([notifyVisibleReelFirstFrameReady]) so fat MP4s do not
+/// compete with the on-screen clip. Mid-swipe can pass [forceDecoderWarm].
+///
+/// **Tab isolation:** Gate is scoped by [PostSectionType] so For You / Following
+/// keep-alive Offstage tabs cannot unlock each other's decoder warm.
 ///
 /// Reuse from [PostItemWidget] on page change, mid-swipe scroll, and after
 /// pagination — not from profile-only players.
@@ -41,6 +46,56 @@ class ReelsFeedPrecacheCoordinator {
   /// Scroll-back warm decoder. Off on mobile so live count stays ≤ soft-cap.
   static int get behindCount =>
       (Platform.isAndroid || Platform.isIOS) ? 0 : 1;
+
+  /// Section that owns the current first-frame unlock (For You vs Following…).
+  static PostSectionType? _gateOwnerSection;
+
+  /// Index of the visible reel that has painted a first frame (null = gated).
+  /// [PostItemWidget] / reel views listen and re-run warm when this updates.
+  static final ValueNotifier<int?> visibleFirstFrameReadyIndex =
+      ValueNotifier<int?>(null);
+
+  /// Call from [VideoPlayerWidget] when the visible (non-preloaded) reel paints.
+  static void notifyVisibleReelFirstFrameReady(
+    int reelIndex, {
+    PostSectionType? section,
+  }) {
+    final sameOwner = section == null || _gateOwnerSection == section;
+    if (sameOwner && visibleFirstFrameReadyIndex.value == reelIndex) return;
+    _gateOwnerSection = section;
+    visibleFirstFrameReadyIndex.value = reelIndex;
+  }
+
+  /// Call on vertical page change / feed remount so the next reel must re-earn.
+  static void clearVisibleFirstFrameGate({PostSectionType? section}) {
+    // If [section] is set, only clear when that section owns the gate (avoids
+    // Offstage Following init wiping For You's unlock incorrectly — we still
+    // clear on Following init via explicit clear without owner check below).
+    if (section != null &&
+        _gateOwnerSection != null &&
+        _gateOwnerSection != section) {
+      return;
+    }
+    if (visibleFirstFrameReadyIndex.value == null && _gateOwnerSection == null) {
+      return;
+    }
+    _gateOwnerSection = null;
+    visibleFirstFrameReadyIndex.value = null;
+  }
+
+  /// True when [section]'s visible reel at [currentIndex] has unlocked warm.
+  static bool isDecoderWarmUnlocked({
+    required int currentIndex,
+    PostSectionType? section,
+  }) {
+    if (visibleFirstFrameReadyIndex.value != currentIndex) return false;
+    if (section != null &&
+        _gateOwnerSection != null &&
+        _gateOwnerSection != section) {
+      return false;
+    }
+    return true;
+  }
 
   static bool _isVideoMedia(MediaMetaData media) =>
       media.mediaType == MediaType.video.value &&
@@ -68,11 +123,19 @@ class ReelsFeedPrecacheCoordinator {
   }
 
   /// Reel indices in the warm window for decoder init in [VideoPlayerWidget].
+  ///
+  /// Returns false until the visible reel has a first frame (or [force] for
+  /// mid-swipe), so adjacent [VideoPlayerWidget]s do not steal bandwidth.
   static bool isWarmAheadSlot({
     required int reelIndex,
     required int currentIndex,
+    PostSectionType? section,
+    bool force = false,
   }) {
     if (reelIndex == currentIndex) return false;
+    final gateOpen = force ||
+        isDecoderWarmUnlocked(currentIndex: currentIndex, section: section);
+    if (!gateOpen) return false;
     final diff = reelIndex - currentIndex;
     if (diff >= 1 && diff <= effectiveAheadCount) return true;
     // behindCount == 0 on Android — do not treat current (diff 0) as warm-behind.
@@ -81,13 +144,21 @@ class ReelsFeedPrecacheCoordinator {
   }
 
   /// Updates pinned decoders and starts thumbnail + video warm-up.
+  ///
+  /// When [forceDecoderWarm] is false, decoder warm runs only after this
+  /// [section]'s visible reel reports first frame.
   static void warmWindow({
     required VideoCacheManager cache,
     required List<ReelsData> reels,
     required int currentIndex,
+    PostSectionType? section,
+    bool forceDecoderWarm = false,
   }) {
     if (!IsrVideoReelConfig.allowsPlayback) return;
     if (reels.isEmpty || currentIndex < 0) return;
+
+    final allowDecoderWarm = forceDecoderWarm ||
+        isDecoderWarmUnlocked(currentIndex: currentIndex, section: section);
 
     final decoderVideoUrls = <String>{};
     final lightVideoUrls = <String>{};
@@ -109,7 +180,7 @@ class ReelsFeedPrecacheCoordinator {
       final needsDecoder =
           (behindCount > 0 && offset == -behindCount) ||
           (offset >= 1 && offset <= effectiveAheadCount);
-      if (needsDecoder) {
+      if (needsDecoder && allowDecoderWarm) {
         decoderVideoUrls.add(video);
       } else if (offset >= 1 && offset <= mediaPrecacheAheadCount) {
         lightVideoUrls.add(video);
@@ -124,6 +195,11 @@ class ReelsFeedPrecacheCoordinator {
       );
     }
     if (decoderVideoUrls.isNotEmpty) {
+      debugPrint(
+        'ReelsFeedPrecacheCoordinator: decoder warm '
+        '(force=$forceDecoderWarm section=$section) '
+        'urls=${decoderVideoUrls.length}',
+      );
       unawaited(
         cache.precacheMedia(decoderVideoUrls.toList(), highPriority: true),
       );

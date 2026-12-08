@@ -4,6 +4,8 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:easy_video_editor/easy_video_editor.dart' as eve;
+import 'package:ffmpeg_kit_flutter_new_min/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_min/return_code.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -20,40 +22,120 @@ import 'package:uuid/uuid.dart';
 import 'package:video_compress/video_compress.dart';
 
 class MediaUtil {
-  /// Headroom applied on top of source/floor bitrate to offset generation loss
-  /// when re-encoding (each export is a lossy pass).
-  static const double _exportBitrateHeadroom = 1.25;
+  /// Reel mezzanine target (~3 Mbps × 30 s ≈ 11 MB). Do not chase flat 2–3 MB
+  /// files — that forces multi-minute software compress. Reuse these constants
+  /// from create-post export, sound mux fallback, and skip-compress checks.
+  static const int reelExportTargetBitrate = 3000000;
 
-  /// Resolves export bitrate that preserves quality across re-encodes.
+  /// Hard cap for any ProVideoEditor / upload-compress pass.
+  static const int reelExportMaxBitrate = 4000000;
+
+  /// Longest edge for 720p-class reels (portrait 720×1280 or landscape 1280×720).
+  static const double reelExportMaxLongEdge = 1280;
+
+  /// Average-bitrate slack when deciding upload compress can be skipped.
+  static const double _reelBudgetBitrateSlack = 1.15;
+
+  /// Resolves export bitrate for reel create/edit (capped Instagram-like mezzanine).
   ///
-  /// iOS reports bitrate as an average derived from file size, which drops
-  /// after prior transcodes and maps to lower AVAssetExportSession presets.
+  /// Ignores camera/source bitrates (often 15–50 Mbps). Always returns a value
+  /// in ~1–4 Mbps so HW encode finishes in seconds, not minutes.
   static int? resolveVideoExportBitrate({
     int? metadataBitrate,
     Size? resolution,
   }) {
     final floor = _minimumBitrateForResolution(resolution);
-    final int? target;
-    if (metadataBitrate != null && metadataBitrate > 0) {
-      target = math.max(metadataBitrate, floor);
-    } else if (floor > 0) {
-      target = floor;
-    } else {
-      return null;
+    // Prefer the reel floor; never inflate toward camera metadata.
+    final target = floor;
+    if (metadataBitrate != null &&
+        metadataBitrate > 0 &&
+        metadataBitrate < target) {
+      // Already below floor (prior light encode) — keep it, still under max.
+      return math.min(metadataBitrate, reelExportMaxBitrate);
     }
-    return (target * _exportBitrateHeadroom).round();
+    return math.min(target, reelExportMaxBitrate);
   }
 
+  /// Bitrate floors by resolution class — reel delivery, not archival.
   static int _minimumBitrateForResolution(Size? resolution) {
     if (resolution == null || resolution.width <= 0 || resolution.height <= 0) {
-      return 8000000;
+      return reelExportTargetBitrate;
     }
-    final pixels = resolution.width * resolution.height;
-    if (pixels >= 3840 * 2160) return 35000000;
-    if (pixels >= 1920 * 1080) return 16000000;
-    if (pixels >= 1280 * 720) return 5000000;
-    if (pixels >= 854 * 480) return 2500000;
+    final longest = math.max(resolution.width, resolution.height);
+    if (longest >= 1280) return reelExportTargetBitrate; // 720p+ → 3 Mbps
+    if (longest >= 854) return 2500000;
     return 1000000;
+  }
+
+  /// ProVideoEditor quality preset matching [reelExportTargetBitrate] / 720p.
+  static VideoQualityPreset get reelExportQualityPreset =>
+      VideoQualityPreset.p720;
+
+  /// Downscales output to 720p-class when source (or crop) exceeds max long edge.
+  ///
+  /// Reuse from [VideoEditorMixin.generateVideo] and any full re-encode path.
+  /// Returns [base] unchanged when already within budget.
+  static ExportTransform? reelDownscaleTransform(
+    Size? resolution, {
+    ExportTransform? base,
+  }) {
+    final srcW = (base?.width ?? resolution?.width.round())?.toDouble();
+    final srcH = (base?.height ?? resolution?.height.round())?.toDouble();
+    if (srcW == null || srcH == null || srcW <= 0 || srcH <= 0) {
+      return base;
+    }
+    final longest = math.max(srcW, srcH);
+    if (longest <= reelExportMaxLongEdge) return base;
+
+    final scale = reelExportMaxLongEdge / longest;
+    final outW = (srcW * scale).round().clamp(2, reelExportMaxLongEdge.round());
+    final outH = (srcH * scale).round().clamp(2, reelExportMaxLongEdge.round());
+
+    if (base == null) {
+      return ExportTransform(width: outW, height: outH);
+    }
+    return ExportTransform(
+      width: outW,
+      height: outH,
+      rotateTurns: base.rotateTurns,
+      x: base.x,
+      y: base.y,
+      flipX: base.flipX,
+      flipY: base.flipY,
+      scaleX: base.scaleX,
+      scaleY: base.scaleY,
+    );
+  }
+
+  /// True when average bitrate is already within reel export budget — skip a
+  /// second [MediaCompressor] pass after editor/mux export.
+  static Future<bool> isVideoWithinReelExportBudget(String videoPath) async {
+    try {
+      final file = File(videoPath);
+      if (!await file.exists()) return false;
+      final bytes = await file.length();
+      if (bytes <= 0) return false;
+
+      final durationSec = await videoDurationSeconds(videoPath);
+      if (durationSec <= 0) {
+        // Unknown duration: allow up to ~30 MB (~4 Mbps × 60 s).
+        return bytes <= 30 * 1024 * 1024;
+      }
+
+      final avgBitrate = (bytes * 8) / durationSec;
+      final underBitrate =
+          avgBitrate <= reelExportMaxBitrate * _reelBudgetBitrateSlack;
+      debugPrint(
+        'MediaUtil: reel budget check path=$videoPath '
+        'sizeMb=${(bytes / (1024 * 1024)).toStringAsFixed(2)} '
+        'dur=${durationSec}s avgMbps=${(avgBitrate / 1e6).toStringAsFixed(2)} '
+        'skipCompress=$underBitrate',
+      );
+      return underBitrate;
+    } catch (e, st) {
+      AppLog.error('isVideoWithinReelExportBudget: $e\n$st');
+      return false;
+    }
   }
 
   static Future<int?> _exportBitrateForVideoPath(String videoPath) async {
@@ -67,7 +149,7 @@ class MediaUtil {
       );
     } catch (e, st) {
       AppLog.error('_exportBitrateForVideoPath: $e\n$st');
-      return null;
+      return reelExportTargetBitrate;
     }
   }
 
@@ -82,6 +164,7 @@ class MediaUtil {
     String outputPath,
     VideoRenderData renderData,
   ) async {
+    final sw = Stopwatch()..start();
     try {
       final result = await ProVideoEditor.instance.renderVideoToFile(
         outputPath,
@@ -89,6 +172,11 @@ class MediaUtil {
       );
       final out = File(result);
       if (await out.exists() && await out.length() > 64) {
+        debugPrint(
+          'MediaUtil: ProVideoEditor export ok in ${sw.elapsedMilliseconds}ms '
+          'sizeMb=${(await out.length() / (1024 * 1024)).toStringAsFixed(2)} '
+          'out=$result',
+        );
         return result;
       }
       AppLog.error('renderVideoToFile: output missing or too small');
@@ -101,6 +189,10 @@ class MediaUtil {
     }
   }
 
+  /// Sound-only remux: copy video stream, replace audio (Instagram-like seconds).
+  ///
+  /// Falls back to ProVideoEditor full re-encode when FFmpeg fails. Reuse from
+  /// [muxVideoWithMusicFromUrl] / [PostSoundUtil] — do not invent a second path.
   static Future<String?> _muxVideoWithAudioPath({
     required String videoPath,
     required String audioPath,
@@ -109,16 +201,36 @@ class MediaUtil {
     /// Offset into [audioPath] where muxed playback should begin (reel start time).
     double musicStartOffsetSeconds = 0,
   }) async {
-    final bitrate = await _exportBitrateForVideoPath(videoPath);
     final clampedStart = musicStartOffsetSeconds.clamp(0.0, 86400.0);
+    final ffmpegOut = await _muxVideoAudioWithFfmpegCopy(
+      videoPath: videoPath,
+      audioPath: audioPath,
+      outputPath: outputPath,
+      maxDurationSeconds: maxDurationSeconds,
+      musicStartOffsetSeconds: clampedStart,
+    );
+    if (ffmpegOut != null) return ffmpegOut;
+
+    debugPrint(
+      'MediaUtil: FFmpeg sound remux failed — falling back to ProVideoEditor',
+    );
+    final bitrate =
+        await _exportBitrateForVideoPath(videoPath) ?? reelExportTargetBitrate;
     final audioStartTime = clampedStart > 0
         ? Duration(microseconds: (clampedStart * 1000000).round())
         : null;
-    final renderData = VideoRenderData(
+    Size? resolution;
+    try {
+      final meta = await ProVideoEditor.instance
+          .getMetadata(EditorVideo.file(File(videoPath)));
+      resolution = meta.resolution;
+    } catch (_) {}
+    final renderData = VideoRenderData.withQualityPreset(
       id: 'mux_${const Uuid().v4()}',
       videoSegments: [
         VideoSegment(video: EditorVideo.file(File(videoPath))),
       ],
+      qualityPreset: reelExportQualityPreset,
       enableAudio: false,
       audioTracks: [
         VideoAudioTrack(
@@ -128,7 +240,8 @@ class MediaUtil {
         ),
       ],
       outputFormat: VideoOutputFormat.mp4,
-      bitrate: bitrate,
+      bitrateOverride: bitrate,
+      transform: reelDownscaleTransform(resolution),
       shouldOptimizeForNetworkUse: true,
     );
     final muxed = await _renderVideoToFile(outputPath, renderData);
@@ -146,6 +259,65 @@ class MediaUtil {
     return muxed;
   }
 
+  /// Fast path: `-c:v copy` + AAC audio replace. Loop audio to cover video.
+  static Future<String?> _muxVideoAudioWithFfmpegCopy({
+    required String videoPath,
+    required String audioPath,
+    required String outputPath,
+    int? maxDurationSeconds,
+    double musicStartOffsetSeconds = 0,
+  }) async {
+    final sw = Stopwatch()..start();
+    await _deleteIfExists(File(outputPath));
+
+    final videoDur = await videoDurationSeconds(videoPath);
+    final durationCap = maxDurationSeconds != null && maxDurationSeconds > 0
+        ? maxDurationSeconds
+        : (videoDur > 0 ? videoDur : null);
+
+    // Loop audio (-stream_loop -1) then -shortest against video length.
+    // -ss before the audio -i seeks into the track (reel sound start).
+    final ss = musicStartOffsetSeconds > 0
+        ? '-ss ${musicStartOffsetSeconds.toStringAsFixed(3)} '
+        : '';
+    final durationArg =
+        durationCap != null ? '-t $durationCap ' : '';
+    final cmd = '-y -i "$videoPath" '
+        '-stream_loop -1 $ss-i "$audioPath" '
+        '-map 0:v:0 -map 1:a:0 '
+        '-c:v copy -c:a aac -b:a 128k '
+        '$durationArg'
+        '-shortest -movflags +faststart '
+        '"$outputPath"';
+
+    try {
+      debugPrint('MediaUtil: FFmpeg sound remux: $cmd');
+      final session = await FFmpegKit.execute(cmd);
+      final returnCode = await session.getReturnCode();
+      if (!ReturnCode.isSuccess(returnCode)) {
+        final logs = await session.getAllLogsAsString();
+        AppLog.error('MediaUtil: FFmpeg sound remux failed: $logs');
+        // Drop failed partial output; session ends with execute().
+        await _deleteIfExists(File(outputPath));
+        return null;
+      }
+      final out = File(outputPath);
+      if (!await out.exists() || await out.length() < 64) {
+        await _deleteIfExists(out);
+        return null;
+      }
+      debugPrint(
+        'MediaUtil: FFmpeg sound remux ok in ${sw.elapsedMilliseconds}ms '
+        'sizeMb=${(await out.length() / (1024 * 1024)).toStringAsFixed(2)}',
+      );
+      return outputPath;
+    } catch (e, st) {
+      AppLog.error('MediaUtil: FFmpeg sound remux exception: $e\n$st');
+      await _deleteIfExists(File(outputPath));
+      return null;
+    }
+  }
+
   /// Replaces video audio with [musicUrlOrPath] (URL or file). Temp download
   /// cleaned on success.
   ///
@@ -158,6 +330,7 @@ class MediaUtil {
     double musicStartOffsetSeconds = 0,
   }) async {
     File? downloaded;
+    final sw = Stopwatch()..start();
     try {
       final videoFile = File(videoPath);
       if (!await videoFile.exists()) {
@@ -211,6 +384,9 @@ class MediaUtil {
       );
       if (muxed != null) {
         await _deleteIfExists(downloaded);
+        debugPrint(
+          'MediaUtil: muxVideoWithMusicFromUrl total ${sw.elapsedMilliseconds}ms',
+        );
         return muxed;
       }
 
@@ -999,6 +1175,12 @@ class MediaUtil {
     }
   }
 
+  /// Trims [inputPath] to `[start, end)`.
+  ///
+  /// **Fast path (reuse):** FFmpeg `-c copy` (seconds), then optional HW
+  /// re-encode at [reelExportTargetBitrate] when the copy is still over the
+  /// reel budget (long camera clips). ProVideoEditor is last resort — it was
+  /// the main reason 1‑min gallery trim felt like minutes.
   static Future<String?> trimVideoSegment({
     required String inputPath,
     required Duration start,
@@ -1012,12 +1194,6 @@ class MediaUtil {
       return null;
     }
 
-    final dir = await getTemporaryDirectory();
-    final outputPath = path.join(
-      dir.path,
-      'trim_${const Uuid().v4()}.mp4',
-    );
-
     const slack = Duration(milliseconds: 250);
     final durationMs = await _videoDurationMs(input.path);
     if (durationMs > 0 &&
@@ -1026,25 +1202,154 @@ class MediaUtil {
       return input.path;
     }
 
+    final dir = await getTemporaryDirectory();
+    final copyOut = path.join(
+      dir.path,
+      'trim_copy_${const Uuid().v4()}.mp4',
+    );
+    final encodeOut = path.join(
+      dir.path,
+      'trim_enc_${const Uuid().v4()}.mp4',
+    );
+
+    // 1) Instant stream copy (no pixel re-encode).
+    final copied = await _trimWithFfmpeg(
+      inputPath: input.path,
+      outputPath: copyOut,
+      start: start,
+      end: end,
+      reencode: false,
+    );
+    if (copied != null) {
+      if (await isVideoWithinReelExportBudget(copied)) {
+        return copied;
+      }
+      // Copy kept camera bitrate — one HW pass to reel mezzanine.
+      final encoded = await _trimWithFfmpeg(
+        inputPath: input.path,
+        outputPath: encodeOut,
+        start: start,
+        end: end,
+        reencode: true,
+      );
+      if (encoded != null) {
+        await _deleteIfExists(File(copied));
+        return encoded;
+      }
+      // Prefer usable copy over failing the trim UI.
+      return copied;
+    }
+
+    // 2) HW encode trim if copy failed (odd codecs / edit lists).
+    final encodedOnly = await _trimWithFfmpeg(
+      inputPath: input.path,
+      outputPath: encodeOut,
+      start: start,
+      end: end,
+      reencode: true,
+    );
+    if (encodedOnly != null) return encodedOnly;
+
+    // 3) ProVideoEditor fallback (slow — keep for awkward assets).
+    final proOut = path.join(dir.path, 'trim_pro_${const Uuid().v4()}.mp4');
     try {
-      final bitrate = await _exportBitrateForVideoPath(input.path);
-      final renderData = VideoRenderData(
+      final bitrate =
+          await _exportBitrateForVideoPath(input.path) ?? reelExportTargetBitrate;
+      final renderData = VideoRenderData.withQualityPreset(
         id: 'trim_${const Uuid().v4()}',
         videoSegments: [
           VideoSegment(video: EditorVideo.file(input)),
         ],
+        qualityPreset: reelExportQualityPreset,
         startTime: start,
         endTime: end,
         outputFormat: VideoOutputFormat.mp4,
-        bitrate: bitrate,
+        bitrateOverride: bitrate,
         shouldOptimizeForNetworkUse: true,
       );
-      return _renderVideoToFile(outputPath, renderData);
+      return _renderVideoToFile(proOut, renderData);
     } catch (e, st) {
       AppLog.error('trimVideoSegment: $e\n$st');
-      await _deleteIfExists(File(outputPath));
+      await _deleteIfExists(File(proOut));
       return null;
     }
+  }
+
+  /// FFmpeg trim. [reencode] false → `-c copy`; true → platform H.264 @ reel bitrate.
+  static Future<String?> _trimWithFfmpeg({
+    required String inputPath,
+    required String outputPath,
+    required Duration start,
+    required Duration end,
+    required bool reencode,
+  }) async {
+    final sw = Stopwatch()..start();
+    await _deleteIfExists(File(outputPath));
+
+    final startSec = start.inMicroseconds / 1e6;
+    final durSec = (end - start).inMicroseconds / 1e6;
+    if (durSec <= 0) return null;
+
+    final ss = startSec.toStringAsFixed(3);
+    final t = durSec.toStringAsFixed(3);
+
+    final List<String> attempts;
+    if (!reencode) {
+      // Input seek + stream copy — near-instant for gallery "Done" on trim.
+      attempts = [
+        '-y -ss $ss -i "$inputPath" -t $t '
+            '-map 0:v:0 -map 0:a? -c copy -avoid_negative_ts make_zero '
+            '-movflags +faststart "$outputPath"',
+      ];
+    } else {
+      final bitrateK = (reelExportTargetBitrate / 1000).round();
+      final encodes = <String>[];
+      if (Platform.isAndroid) {
+        encodes.add(
+          '-c:v h264_mediacodec -b:v ${bitrateK}k -pix_fmt yuv420p -fps_mode cfr',
+        );
+      } else if (Platform.isIOS || Platform.isMacOS) {
+        encodes.add(
+          '-c:v h264_videotoolbox -b:v ${bitrateK}k -pix_fmt yuv420p -fps_mode cfr',
+        );
+      }
+      encodes.add('-c:v mpeg4 -q:v 5 -fps_mode cfr');
+      attempts = [
+        for (final enc in encodes)
+          '-y -ss $ss -i "$inputPath" -t $t '
+              '-map 0:v:0 -map 0:a? $enc -c:a aac -b:a 128k '
+              '-movflags +faststart "$outputPath"',
+      ];
+    }
+
+    for (final cmd in attempts) {
+      try {
+        debugPrint('MediaUtil: FFmpeg trim (reencode=$reencode): $cmd');
+        final session = await FFmpegKit.execute(cmd);
+        final code = await session.getReturnCode();
+        if (!ReturnCode.isSuccess(code)) {
+          final logs = await session.getAllLogsAsString();
+          AppLog.error('MediaUtil: FFmpeg trim failed: $logs');
+          await _deleteIfExists(File(outputPath));
+          continue;
+        }
+        final out = File(outputPath);
+        if (!await out.exists() || await out.length() < 64) {
+          await _deleteIfExists(out);
+          continue;
+        }
+        debugPrint(
+          'MediaUtil: FFmpeg trim ok in ${sw.elapsedMilliseconds}ms '
+          'reencode=$reencode '
+          'sizeMb=${(await out.length() / (1024 * 1024)).toStringAsFixed(2)}',
+        );
+        return outputPath;
+      } catch (e, st) {
+        AppLog.error('MediaUtil: FFmpeg trim exception: $e\n$st');
+        await _deleteIfExists(File(outputPath));
+      }
+    }
+    return null;
   }
 
   static Future<int> videoDurationSeconds(String videoPath) async {

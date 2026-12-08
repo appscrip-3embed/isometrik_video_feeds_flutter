@@ -43,7 +43,10 @@ class IsrAppConstants {
   static const String cloudinaryImageFolder = 'image/folder/';
   static const String cloudinaryThumbnailFolder = 'thumbnail/folder/';
 
-  static const bool isCompressionEnable = false;
+  /// Deprecated for host control — use
+  /// [CreateEditPostConfig.enableUploadCompression] (default true).
+  /// Kept as fallback when config is not applied yet.
+  static const bool isCompressionEnable = true;
   static const bool isMultipleMediaSelectionEnabled = true;
   static const bool isForYouPostEnable = true;
   static int get imageMediaLimit => PostMediaLimits.imageMediaLimit;
